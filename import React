@@ -1,0 +1,403 @@
+import React, { useEffect, useMemo, useState } from "react";
+
+// Simple, single-file React app (PWA-friendly) that mimics your sheet layout
+// and supports: add/remove days, add/remove/reorder exercises, add/remove sets,
+// reordering days/exercises, global sync of KG/Reps/Set-count by exercise name,
+// and auto-progression (+2, +3 alternating) when all sets match target reps.
+
+// --- Utilities ---
+const uid = () => Math.random().toString(36).slice(2);
+const deepClone = (x) => JSON.parse(JSON.stringify(x));
+
+// Tailwind helpers
+const btn = "px-2 py-1 rounded text-sm shadow-sm transition active:scale-95";
+const iconBtn = "px-2 py-1 rounded shadow-sm text-sm";
+
+// Starter data (you can edit freely in the UI)
+const defaultDays = [
+  {
+    id: uid(),
+    name: "Upper A",
+    exercises: [
+      { id: uid(), name: "Seated Flat Chest Press", kg: 35, reps: 8, sets: [0,0,0], progressed: false },
+      { id: uid(), name: "Seated Row", kg: 62, reps: 8, sets: [0,0,0], progressed: false },
+      { id: uid(), name: "Lateral Delt Machine", kg: 42, reps: 10, sets: [0,0,0], progressed: false },
+      { id: uid(), name: "Rope Pushdown", kg: 50, reps: 10, sets: [0,0,0], progressed: false },
+      { id: uid(), name: "Cable Tricep Overhead", kg: 45, reps: 8, sets: [0,0,0], progressed: false },
+      { id: uid(), name: "Machine Preacher Curl", kg: 37, reps: 8, sets: [0,0,0], progressed: false },
+      { id: uid(), name: "Rear Delt Machine", kg: 47, reps: 10, sets: [0,0,0], progressed: false },
+    ],
+  },
+  {
+    id: uid(),
+    name: "Upper B",
+    exercises: [
+      { id: uid(), name: "Pec Fly", kg: 57, reps: 10, sets: [0,0,0], progressed: false },
+      { id: uid(), name: "Incline DB Press", kg: 38, reps: 8, sets: [0,0,0], progressed: false },
+      { id: uid(), name: "Pull-Ups", kg: 30, reps: 8, sets: [0,0,0], progressed: false },
+      { id: uid(), name: "Rear Delt Machine", kg: 47, reps: 10, sets: [0,0,0], progressed: false },
+      { id: uid(), name: "Rope Pushdown", kg: 50, reps: 10, sets: [0,0,0], progressed: false },
+      { id: uid(), name: "Cable Tricep Overhead", kg: 45, reps: 8, sets: [0,0,0], progressed: false },
+      { id: uid(), name: "Baysian Curl", kg: 30, reps: 8, sets: [0,0,0], progressed: false },
+      { id: uid(), name: "Lateral Delt Machine", kg: 45, reps: 10, sets: [0,0,0], progressed: false },
+    ],
+  },
+];
+
+// Build templates (global by exercise name)
+const buildTemplatesFromDays = (days) => {
+  const t = {};
+  days.forEach((d) =>
+    d.exercises.forEach((ex) => {
+      if (!t[ex.name]) {
+        t[ex.name] = {
+          name: ex.name,
+          kg: ex.kg || 0,
+          reps: ex.reps || 10,
+          numSets: ex.sets?.length || 1,
+          nextInc: 2, // alternate +2, +3
+        };
+      }
+    })
+  );
+  return t;
+};
+
+export default function App() {
+  const [days, setDays] = useState(() => {
+    const saved = localStorage.getItem("tracker_days_v2");
+    return saved ? JSON.parse(saved) : defaultDays;
+  });
+  const [templates, setTemplates] = useState(() => {
+    const saved = localStorage.getItem("tracker_templates_v2");
+    return saved ? JSON.parse(saved) : buildTemplatesFromDays(defaultDays);
+  });
+
+  // Persist
+  useEffect(() => {
+    localStorage.setItem("tracker_days_v2", JSON.stringify(days));
+  }, [days]);
+  useEffect(() => {
+    localStorage.setItem("tracker_templates_v2", JSON.stringify(templates));
+  }, [templates]);
+
+  // Keep all exercises aligned with their template (KG/Reps/numSets)
+  const syncAllWithTemplates = () => {
+    setDays((prev) => {
+      const d = deepClone(prev);
+      d.forEach((day) => {
+        day.exercises.forEach((ex) => {
+          const tpl = templates[ex.name];
+          if (!tpl) return;
+          ex.kg = tpl.kg;
+          ex.reps = tpl.reps;
+          // Resize sets to template's numSets (preserve existing values where possible)
+          const ns = tpl.numSets;
+          const cur = ex.sets || [];
+          if (cur.length < ns) {
+            while (ex.sets.length < ns) ex.sets.push(0);
+          } else if (cur.length > ns) {
+            ex.sets = ex.sets.slice(0, ns);
+          }
+        });
+      });
+      return d;
+    });
+  };
+
+  // Helpers to update a template and then sync
+  const updateTemplate = (name, patch) => {
+    setTemplates((prev) => {
+      const t = { ...prev };
+      t[name] = { ...(t[name] || { name, kg: 0, reps: 10, numSets: 1, nextInc: 2 }), ...patch };
+      return t;
+    });
+    // Defer sync slightly to allow state to update
+    setTimeout(syncAllWithTemplates, 0);
+  };
+
+  const addDay = () => {
+    setDays((prev) => [
+      ...prev,
+      { id: uid(), name: "Ny dag", exercises: [] },
+    ]);
+  };
+
+  const removeDay = (dayId) => setDays((prev) => prev.filter((d) => d.id !== dayId));
+
+  const moveDay = (index, dir) => {
+    setDays((prev) => {
+      const arr = deepClone(prev);
+      const newIdx = index + dir;
+      if (newIdx < 0 || newIdx >= arr.length) return prev;
+      const [item] = arr.splice(index, 1);
+      arr.splice(newIdx, 0, item);
+      return arr;
+    });
+  };
+
+  const addExercise = (dayId) => {
+    setDays((prev) => {
+      const d = deepClone(prev);
+      const day = d.find((x) => x.id === dayId);
+      if (!day) return prev;
+      day.exercises.push({ id: uid(), name: "Ny øvelse", kg: 0, reps: 10, sets: [0], progressed: false });
+      return d;
+    });
+  };
+
+  const removeExercise = (dayId, exId) => {
+    setDays((prev) => {
+      const d = deepClone(prev);
+      const day = d.find((x) => x.id === dayId);
+      if (!day) return prev;
+      day.exercises = day.exercises.filter((e) => e.id !== exId);
+      return d;
+    });
+  };
+
+  const moveExercise = (dayId, index, dir) => {
+    setDays((prev) => {
+      const d = deepClone(prev);
+      const day = d.find((x) => x.id === dayId);
+      if (!day) return prev;
+      const newIdx = index + dir;
+      if (newIdx < 0 || newIdx >= day.exercises.length) return prev;
+      const [item] = day.exercises.splice(index, 1);
+      day.exercises.splice(newIdx, 0, item);
+      return d;
+    });
+  };
+
+  const onExerciseNameChange = (dayId, exId, newName) => {
+    setDays((prev) => {
+      const d = deepClone(prev);
+      const day = d.find((x) => x.id === dayId);
+      if (!day) return prev;
+      const ex = day.exercises.find((e) => e.id === exId);
+      if (!ex) return prev;
+      const oldName = ex.name;
+      ex.name = newName;
+      // link to existing template or create new one from current values
+      const tpl = templates[newName];
+      if (tpl) {
+        ex.kg = tpl.kg; ex.reps = tpl.reps; 
+        const ns = tpl.numSets; ex.sets = Array.from({ length: ns }, (_, i) => ex.sets[i] || 0);
+      } else {
+        updateTemplate(newName, { name: newName, kg: ex.kg, reps: ex.reps, numSets: ex.sets.length });
+      }
+      return d;
+    });
+  };
+
+  const setKG = (name, kg) => updateTemplate(name, { kg: Number(kg) || 0 });
+  const setReps = (name, reps) => updateTemplate(name, { reps: Number(reps) || 0 });
+
+  const addSetColumn = (name) => updateTemplate(name, { numSets: (templates[name]?.numSets || 0) + 1 });
+  const removeSetColumn = (name) => updateTemplate(name, { numSets: Math.max(1, (templates[name]?.numSets || 1) - 1) });
+
+  const onSetValueChange = (dayId, exId, setIdx, valRaw) => {
+    const val = Number(valRaw) || 0;
+    setDays((prev) => {
+      const d = deepClone(prev);
+      const day = d.find((x) => x.id === dayId);
+      if (!day) return prev;
+      const ex = day.exercises.find((e) => e.id === exId);
+      if (!ex) return prev;
+      ex.sets[setIdx] = val;
+      return d;
+    });
+  };
+
+  // Auto-progression watcher
+  useEffect(() => {
+    // Check across all exercises; if an exercise hits all reps, bump KG globally by +2/+3 alternating
+    const d = deepClone(days);
+    let changed = false;
+
+    d.forEach((day) => {
+      day.exercises.forEach((ex) => {
+        const tpl = templates[ex.name];
+        if (!tpl) return;
+        const repsTarget = tpl.reps;
+        const numSets = tpl.numSets;
+        const allHit = ex.sets.length === numSets && ex.sets.every((v) => Number(v) === Number(repsTarget) && repsTarget > 0);
+        if (allHit && !ex.progressed) {
+          // Progress this exercise name globally
+          const inc = tpl.nextInc || 2;
+          const newKG = (tpl.kg || 0) + inc;
+          // Update template
+          templates[ex.name] = { ...tpl, kg: newKG, nextInc: inc === 2 ? 3 : 2 };
+          changed = true;
+          ex.progressed = true; // prevent double-firing this session
+        }
+      });
+    });
+
+    if (changed) {
+      // Push template changes & sync
+      setTemplates({ ...templates });
+      setDays(d);
+      setTimeout(syncAllWithTemplates, 0);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [days]);
+
+  const resetProgressFlags = () => {
+    setDays((prev) => {
+      const d = deepClone(prev);
+      d.forEach((day) => day.exercises.forEach((ex) => (ex.progressed = false)));
+      return d;
+    });
+  };
+
+  const exportJSON = () => {
+    const data = JSON.stringify({ days, templates }, null, 2);
+    const blob = new Blob([data], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = "workout-tracker.json"; a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const importJSON = (file) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try {
+        const obj = JSON.parse(e.target.result);
+        if (obj.days && obj.templates) {
+          setDays(obj.days); setTemplates(obj.templates);
+        }
+      } catch {}
+    };
+    reader.readAsText(file);
+  };
+
+  return (
+    <div className="min-h-screen bg-neutral-900 text-neutral-100 p-4 md:p-6">
+      <div className="max-w-5xl mx-auto">
+        <header className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-4">
+          <h1 className="text-2xl font-bold">Workout Tracker</h1>
+          <div className="flex items-center gap-2 flex-wrap">
+            <button className={`${btn} bg-emerald-600`} onClick={addDay}>＋ Ny dag</button>
+            <button className={`${btn} bg-indigo-600`} onClick={resetProgressFlags}>Nulstil session (progress-flag)</button>
+            <button className={`${btn} bg-sky-700`} onClick={exportJSON}>Export</button>
+            <label className={`${btn} bg-slate-700 cursor-pointer`}>
+              Import
+              <input type="file" className="hidden" accept="application/json" onChange={(e)=>e.target.files?.[0] && importJSON(e.target.files[0])} />
+            </label>
+          </div>
+        </header>
+
+        <p className="text-sm text-neutral-300 mb-4">
+          Tip: Appen gemmer automatisk i din telefon (localStorage). KG/Reps/Antal sæt er <b>globale</b> pr. øvelsesnavn – ændrer du det ét sted, følger alle andre med. Når alle sæt = Reps for en øvelse, øges KG automatisk med +2 / +3 skiftevis.
+        </p>
+
+        <div className="space-y-6">
+          {days.map((day, dIdx) => (
+            <div key={day.id} className="bg-neutral-800 rounded-2xl shadow-lg border border-neutral-700 overflow-hidden">
+              {/* Day header */}
+              <div className="flex items-center justify-between p-3 sm:p-4 bg-neutral-800">
+                <input
+                  className="bg-transparent border-b border-neutral-600 focus:outline-none focus:border-neutral-300 text-lg font-semibold flex-1 mr-2"
+                  value={day.name}
+                  onChange={(e) => setDays((prev)=>{const arr=deepClone(prev); arr[dIdx].name=e.target.value; return arr;})}
+                />
+                <div className="flex items-center gap-2">
+                  <button className={`${iconBtn} bg-neutral-700`} onClick={() => moveDay(dIdx, -1)}>⬆️</button>
+                  <button className={`${iconBtn} bg-neutral-700`} onClick={() => moveDay(dIdx, +1)}>⬇️</button>
+                  <button className={`${iconBtn} bg-rose-700`} onClick={() => removeDay(day.id)}>🗑️</button>
+                </div>
+              </div>
+
+              {/* Table */}
+              <div className="overflow-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="bg-blue-700 text-white">
+                      <th className="px-3 py-2 text-left whitespace-nowrap">Øvelse</th>
+                      <th className="px-2 py-2">KG</th>
+                      <th className="px-2 py-2">Reps</th>
+                      {/* dynamic set headers from union of template count? we'll render per exercise in body */}
+                      <th className="px-2 py-2">Sets</th>
+                      <th className="px-2 py-2">Handling</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {day.exercises.map((ex, eIdx) => {
+                      const tpl = templates[ex.name] || { kg: ex.kg, reps: ex.reps, numSets: ex.sets.length, nextInc: 2 };
+                      return (
+                        <tr key={ex.id} className={eIdx % 2 ? "bg-neutral-800" : "bg-neutral-850"}>
+                          <td className="px-3 py-2 min-w-[180px]">
+                            <input
+                              className="w-full bg-neutral-700/50 rounded px-2 py-1 focus:outline-none"
+                              value={ex.name}
+                              onChange={(e) => onExerciseNameChange(day.id, ex.id, e.target.value)}
+                            />
+                          </td>
+                          <td className="px-2 py-2 w-[90px] text-center">
+                            <input
+                              className="w-20 text-center bg-neutral-700/50 rounded px-2 py-1 focus:outline-none"
+                              type="number"
+                              value={tpl.kg}
+                              onChange={(e) => setKG(ex.name, e.target.value)}
+                            />
+                          </td>
+                          <td className="px-2 py-2 w-[90px] text-center">
+                            <input
+                              className="w-20 text-center bg-neutral-700/50 rounded px-2 py-1 focus:outline-none"
+                              type="number"
+                              value={tpl.reps}
+                              onChange={(e) => setReps(ex.name, e.target.value)}
+                            />
+                          </td>
+                          <td className="px-2 py-2">
+                            <div className="flex items-center gap-1 flex-wrap">
+                              {Array.from({ length: tpl.numSets }).map((_, sIdx) => (
+                                <input
+                                  key={sIdx}
+                                  className="w-16 text-center bg-neutral-700/50 rounded px-2 py-1 focus:outline-none"
+                                  type="number"
+                                  value={ex.sets[sIdx] ?? 0}
+                                  onChange={(e) => onSetValueChange(day.id, ex.id, sIdx, e.target.value)}
+                                />
+                              ))}
+                              <button className={`${iconBtn} bg-emerald-700`} title="Tilføj sæt" onClick={() => addSetColumn(ex.name)}>＋</button>
+                              <button className={`${iconBtn} bg-amber-700`} title="Fjern sidste sæt" onClick={() => removeSetColumn(ex.name)}>－</button>
+                            </div>
+                          </td>
+                          <td className="px-2 py-2 whitespace-nowrap">
+                            <div className="flex items-center gap-2">
+                              <button className={`${iconBtn} bg-neutral-700`} onClick={() => moveExercise(day.id, eIdx, -1)}>⬆️</button>
+                              <button className={`${iconBtn} bg-neutral-700`} onClick={() => moveExercise(day.id, eIdx, +1)}>⬇️</button>
+                              <button className={`${iconBtn} bg-rose-700`} onClick={() => removeExercise(day.id, ex.id)}>🗑️</button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+
+                    <tr>
+                      <td colSpan={5} className="p-3">
+                        <button className={`${btn} bg-emerald-600`} onClick={() => addExercise(day.id)}>＋ Tilføj øvelse</button>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <footer className="text-xs text-neutral-400 mt-8">
+          <p>• Ændrer du KG/Reps/antal sæt på én “Cable Lateral Raise”, opdateres alle andre med samme navn automatisk.</p>
+          <p>• Når alle sæt = Reps for en øvelse, stiger KG automatisk (+2 / +3 skiftevis). Brug “Nulstil session” for at starte en ny træning uden auto-boost-lås.</p>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+// Tailwind preset for a slightly darker row (since we don't import a theme)
+// Add this small style block when embedding, or adjust colors above
+// .bg-neutral-850 { background-color: rgb(32 32 36); }
